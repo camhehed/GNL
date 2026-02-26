@@ -1,0 +1,327 @@
+#define KERNEL_ADDR 0x1000
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+
+typedef struct {
+    u32 *buffer;
+    u16 width;
+    u16 height;
+    u16 pitch;
+} Screen;
+
+typedef struct {
+    int x;
+    int y;
+    u8 buttons;
+} Mouse;
+
+static Screen screen;
+static Mouse mouse;
+static u8 mouse_cycle;
+static u8 mouse_byte[3];
+
+static inline void outb(u16 port, u8 val) {
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline u8 inb(u16 port) {
+    u8 ret;
+    __asm__ volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
+static inline void io_wait(void) {
+    outb(0x80, 0);
+}
+
+static void ps2_wait_input(void) {
+    int timeout = 100000;
+    while (timeout--) {
+        if (!(inb(0x64) & 2)) return;
+    }
+}
+
+static void ps2_wait_output(void) {
+    int timeout = 100000;
+    while (timeout--) {
+        if (inb(0x64) & 1) return;
+    }
+}
+
+static void ps2_write(u8 cmd) {
+    ps2_wait_input();
+    outb(0x60, cmd);
+}
+
+static void ps2_cmd(u8 cmd) {
+    ps2_wait_input();
+    outb(0x64, cmd);
+}
+
+static void mouse_write(u8 data) {
+    ps2_cmd(0xD4);
+    ps2_write(data);
+    ps2_wait_output();
+    inb(0x60);
+}
+
+static void init_mouse(void) {
+    ps2_cmd(0xA8);
+    io_wait();
+
+    ps2_cmd(0x20);
+    ps2_wait_output();
+    u8 status = inb(0x60);
+    status |= 2;
+    status &= ~0x20;
+    ps2_cmd(0x60);
+    ps2_write(status);
+
+    mouse_write(0xFF);
+    mouse_write(0xF4);
+
+    mouse.x = screen.width / 2;
+    mouse.y = screen.height / 2;
+    mouse.buttons = 0;
+    mouse_cycle = 0;
+}
+
+static void mouse_handler(void) {
+    u8 status = inb(0x64);
+    if (!(status & 1)) return;
+    if (!(status & 0x20)) return;
+
+    mouse_byte[mouse_cycle] = inb(0x60);
+
+    if (mouse_cycle == 0 && !(mouse_byte[0] & 0x08)) return;
+
+    mouse_cycle++;
+
+    if (mouse_cycle == 3) {
+        mouse_cycle = 0;
+        mouse.buttons = mouse_byte[0] & 0x07;
+
+        int dx = (int)mouse_byte[1] - ((mouse_byte[0] & 0x10) ? 256 : 0);
+        int dy = (int)mouse_byte[2] - ((mouse_byte[0] & 0x20) ? 256 : 0);
+
+        mouse.x += dx;
+        mouse.y -= dy;
+
+        if (mouse.x < 0) mouse.x = 0;
+        if (mouse.y < 0) mouse.y = 0;
+        if (mouse.x >= screen.width) mouse.x = screen.width - 1;
+        if (mouse.y >= screen.height) mouse.y = screen.height - 1;
+    }
+}
+
+static u8 scan_key(void) {
+    u8 status = inb(0x64);
+    if (!(status & 1)) return 0;
+    if (status & 0x20) return 0;
+    return inb(0x60);
+}
+
+static void draw_pixel(int x, int y, u32 color) {
+    if (x < 0 || y < 0 || x >= screen.width || y >= screen.height) return;
+    u32 offset = y * (screen.pitch / 4) + x;
+    screen.buffer[offset] = color;
+}
+
+static void draw_rect(int x, int y, int w, int h, u32 color) {
+    for (int j = y; j < y + h; j++) {
+        for (int i = x; i < x + w; i++) {
+            draw_pixel(i, j, color);
+        }
+    }
+}
+
+static void clear_screen(u32 color) {
+    u32 pixels = screen.height * (screen.pitch / 4);
+    for (u32 i = 0; i < pixels; i++) {
+        screen.buffer[i] = color;
+    }
+}
+
+static void draw_char(int cx, int cy, char c, u32 color) {
+    static const u8 font[128][8] = {
+        [0 ... 127] = {0},
+        ['A'] = {0x18,0x3C,0x66,0x66,0x7E,0x66,0x66,0x00},
+        ['B'] = {0x7C,0x66,0x66,0x7C,0x66,0x66,0x7C,0x00},
+        ['C'] = {0x3C,0x66,0x60,0x60,0x60,0x66,0x3C,0x00},
+        ['D'] = {0x78,0x6C,0x66,0x66,0x66,0x6C,0x78,0x00},
+        ['E'] = {0x7E,0x60,0x60,0x7C,0x60,0x60,0x7E,0x00},
+        ['F'] = {0x7E,0x60,0x60,0x7C,0x60,0x60,0x60,0x00},
+        ['G'] = {0x3C,0x66,0x60,0x6E,0x66,0x66,0x3E,0x00},
+        ['H'] = {0x66,0x66,0x66,0x7E,0x66,0x66,0x66,0x00},
+        ['I'] = {0x3C,0x18,0x18,0x18,0x18,0x18,0x3C,0x00},
+        ['K'] = {0x66,0x6C,0x78,0x70,0x78,0x6C,0x66,0x00},
+        ['L'] = {0x60,0x60,0x60,0x60,0x60,0x60,0x7E,0x00},
+        ['M'] = {0x63,0x77,0x7F,0x6B,0x63,0x63,0x63,0x00},
+        ['N'] = {0x66,0x76,0x7E,0x7E,0x6E,0x66,0x66,0x00},
+        ['O'] = {0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00},
+        ['P'] = {0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00},
+        ['R'] = {0x7C,0x66,0x66,0x7C,0x6C,0x66,0x66,0x00},
+        ['S'] = {0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00},
+        ['T'] = {0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00},
+        ['U'] = {0x66,0x66,0x66,0x66,0x66,0x66,0x3C,0x00},
+        ['W'] = {0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00},
+        ['X'] = {0x66,0x66,0x3C,0x18,0x3C,0x66,0x66,0x00},
+        ['a'] = {0x00,0x00,0x3C,0x06,0x3E,0x66,0x3E,0x00},
+        ['b'] = {0x60,0x60,0x7C,0x66,0x66,0x66,0x7C,0x00},
+        ['c'] = {0x00,0x00,0x3C,0x66,0x60,0x66,0x3C,0x00},
+        ['d'] = {0x06,0x06,0x3E,0x66,0x66,0x66,0x3E,0x00},
+        ['e'] = {0x00,0x00,0x3C,0x66,0x7E,0x60,0x3C,0x00},
+        ['f'] = {0x1C,0x30,0x30,0x7C,0x30,0x30,0x30,0x00},
+        ['g'] = {0x00,0x00,0x3E,0x66,0x66,0x3E,0x06,0x3C},
+        ['h'] = {0x60,0x60,0x7C,0x66,0x66,0x66,0x66,0x00},
+        ['i'] = {0x18,0x00,0x38,0x18,0x18,0x18,0x3C,0x00},
+        ['k'] = {0x60,0x60,0x66,0x6C,0x78,0x6C,0x66,0x00},
+        ['l'] = {0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0x00},
+        ['m'] = {0x00,0x00,0x76,0x7F,0x6B,0x63,0x63,0x00},
+        ['n'] = {0x00,0x00,0x7C,0x66,0x66,0x66,0x66,0x00},
+        ['o'] = {0x00,0x00,0x3C,0x66,0x66,0x66,0x3C,0x00},
+        ['p'] = {0x00,0x00,0x7C,0x66,0x66,0x7C,0x60,0x60},
+        ['r'] = {0x00,0x00,0x6C,0x76,0x60,0x60,0x60,0x00},
+        ['s'] = {0x00,0x00,0x3E,0x60,0x3C,0x06,0x7C,0x00},
+        ['t'] = {0x30,0x30,0x7C,0x30,0x30,0x30,0x1C,0x00},
+        ['u'] = {0x00,0x00,0x66,0x66,0x66,0x66,0x3E,0x00},
+        ['v'] = {0x00,0x00,0x66,0x66,0x66,0x3C,0x18,0x00},
+        ['w'] = {0x00,0x00,0x63,0x63,0x6B,0x7F,0x36,0x00},
+        ['x'] = {0x00,0x00,0x66,0x3C,0x18,0x3C,0x66,0x00},
+        ['y'] = {0x00,0x00,0x66,0x66,0x66,0x3E,0x06,0x3C},
+        [' '] = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+        ['.'] = {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00},
+        ['-'] = {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00},
+        ['|'] = {0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18},
+        ['0'] = {0x3C,0x66,0x6E,0x76,0x66,0x66,0x3C,0x00},
+        ['1'] = {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00},
+        ['2'] = {0x3C,0x66,0x06,0x1C,0x30,0x60,0x7E,0x00},
+        ['3'] = {0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00},
+        ['4'] = {0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00},
+        ['5'] = {0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00},
+        ['6'] = {0x1C,0x30,0x60,0x7C,0x66,0x66,0x3C,0x00},
+        ['7'] = {0x7E,0x06,0x0C,0x18,0x30,0x30,0x30,0x00},
+        ['8'] = {0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00},
+        ['9'] = {0x3C,0x66,0x66,0x3E,0x06,0x0C,0x38,0x00},
+        [':'] = {0x00,0x18,0x18,0x00,0x18,0x18,0x00,0x00},
+    };
+
+    if (c < 0 || c > 127) return;
+    const u8 *glyph = font[(int)c];
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            if (glyph[row] & (0x80 >> col)) {
+                draw_pixel(cx + col, cy + row, color);
+            }
+        }
+    }
+}
+
+static void draw_string(int x, int y, const char *str, u32 color) {
+    while (*str) {
+        draw_char(x, y, *str, color);
+        x += 8;
+        str++;
+    }
+}
+
+static void draw_cursor(int x, int y) {
+    draw_rect(x - 1, y - 1, 12, 16, 0x00000000);
+    for (int i = 0; i < 14; i++) {
+        draw_pixel(x, y + i, 0x00FFFFFF);
+        if (i > 2) {
+            for (int j = 1; j < i / 2 && j < 6; j++) {
+                draw_pixel(x + j, y + i, 0x00FFFFFF);
+            }
+        }
+    }
+}
+
+#define COLOR_BG       0x00202040
+#define COLOR_TASKBAR  0x00303050
+#define COLOR_WIN_BG   0x002A2A4A
+#define COLOR_WIN_BAR  0x004060A0
+#define COLOR_ACCENT   0x005080D0
+#define COLOR_TEXT     0x00E0E0F0
+#define COLOR_CLOSE    0x00D04040
+#define COLOR_BORDER   0x00404060
+
+static void draw_window(int x, int y, int w, int h, const char *title) {
+    draw_rect(x - 1, y - 1, w + 2, h + 2, COLOR_BORDER);
+    draw_rect(x, y, w, 24, COLOR_WIN_BAR);
+    draw_rect(x, y + 24, w, h - 24, COLOR_WIN_BG);
+    draw_string(x + 8, y + 8, title, COLOR_TEXT);
+    draw_rect(x + w - 22, y + 4, 16, 16, COLOR_CLOSE);
+    draw_string(x + w - 19, y + 8, "x", COLOR_TEXT);
+}
+
+static void draw_taskbar(void) {
+    int bar_y = screen.height - 32;
+    draw_rect(0, bar_y, screen.width, 32, COLOR_TASKBAR);
+    draw_rect(0, bar_y, screen.width, 1, COLOR_BORDER);
+    draw_rect(4, bar_y + 4, 80, 24, COLOR_ACCENT);
+    draw_string(16, bar_y + 12, "MicroOS", COLOR_TEXT);
+}
+
+static void draw_desktop_icons(void) {
+    draw_rect(20, 20, 48, 48, COLOR_ACCENT);
+    draw_string(22, 74, "Shell", COLOR_TEXT);
+}
+
+static void draw_ui(void) {
+    clear_screen(COLOR_BG);
+    draw_desktop_icons();
+    draw_window(200, 100, 400, 300, "Welcome");
+    draw_string(220, 150, "MicroOS v0.1", COLOR_TEXT);
+    draw_string(220, 170, "Nanokernel Design", COLOR_TEXT);
+    draw_string(220, 200, "Mouse: move cursor", COLOR_TEXT);
+    draw_string(220, 220, "Keyboard: press ESC", COLOR_TEXT);
+    draw_string(220, 240, "to redraw screen", COLOR_TEXT);
+    draw_taskbar();
+}
+
+void kernel_main(void) {
+    u32 *info = (u32 *)(KERNEL_ADDR - 16);
+    screen.buffer = (u32 *)info[0];
+    screen.width = *((u16 *)&info[1]);
+    screen.height = *(((u16 *)&info[1]) + 1);
+    screen.pitch = *((u16 *)&info[2]);
+
+    if (!screen.buffer || !screen.width || !screen.height) {
+        screen.buffer = (u32 *)0xFD000000;
+        screen.width = 1024;
+        screen.height = 768;
+        screen.pitch = 4096;
+    }
+
+    init_mouse();
+    draw_ui();
+
+    int prev_mx = mouse.x;
+    int prev_my = mouse.y;
+
+    draw_cursor(mouse.x, mouse.y);
+
+    while (1) {
+        mouse_handler();
+
+        u8 key = scan_key();
+        if (key == 0x01) {
+            draw_ui();
+        }
+
+        if (mouse.x != prev_mx || mouse.y != prev_my) {
+            draw_rect(prev_mx - 1, prev_my - 1, 12, 16, COLOR_BG);
+
+            if (prev_my >= (int)screen.height - 32) {
+                draw_taskbar();
+            }
+
+            draw_cursor(mouse.x, mouse.y);
+            prev_mx = mouse.x;
+            prev_my = mouse.y;
+        }
+    }
+}
