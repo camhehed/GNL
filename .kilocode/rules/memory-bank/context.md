@@ -2,7 +2,7 @@
 
 ## Current State
 
-**MicroOS Status**: ✅ Built and compiling successfully
+**MicroOS Status**: ✅ Built, compiling, and verified running in QEMU
 **Template Status**: ✅ Ready for development
 
 A microscopic operating system (MicroOS) has been built from scratch in the `micro-os/` directory. It uses a nanokernel design with C and NASM Assembly, boots into 32-bit protected mode with a VESA linear framebuffer, and includes PS/2 mouse/keyboard input. The final binary is under 100KB.
@@ -24,6 +24,9 @@ A microscopic operating system (MicroOS) has been built from scratch in the `mic
 - [x] MicroOS: Linker script for 0x1000 load address
 - [x] MicroOS: Makefile build system
 - [x] MicroOS: Clean build with zero errors/warnings
+- [x] MicroOS: Major kernel upgrade — double-buffered rendering, window management (create/close/focus/drag), start menu, multiple window types (Shell, About, System Info), clickable desktop icons, taskbar window buttons, alpha-blended shadows, gradient title bars, improved cursor with shadow
+- [x] MicroOS: Fixed backbuffer allocation (static array → fixed address 0x200000) for QEMU compatibility
+- [x] MicroOS: Verified running in QEMU with full desktop rendering
 
 ## Current Structure
 
@@ -35,14 +38,14 @@ A microscopic operating system (MicroOS) has been built from scratch in the `mic
 | `.kilocode/` | AI context & recipes | ✅ Ready |
 | `micro-os/src/boot.asm` | 512-byte bootloader | ✅ Built |
 | `micro-os/src/entry.asm` | Kernel entry (ASM→C) | ✅ Built |
-| `micro-os/src/kernel.c` | Nanokernel (UI, input) | ✅ Built |
+| `micro-os/src/kernel.c` | Nanokernel (UI, input, window mgmt) | ✅ Built |
 | `micro-os/src/linker.ld` | Linker script | ✅ Built |
 | `micro-os/Makefile` | Build system | ✅ Built |
 | `micro-os/os.img` | Final disk image (100KB) | ✅ Built |
 
 ## Current Focus
 
-MicroOS is complete and building successfully. The kernel binary is ~4KB, padded to 100KB disk image.
+MicroOS is complete and verified running in QEMU. The kernel binary is ~8.9KB, padded to 100KB disk image. Features: double-buffered rendering, draggable windows, start menu, clickable desktop icons, multiple window types.
 
 ## Quick Start Guide
 
